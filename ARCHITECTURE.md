@@ -39,10 +39,14 @@ WebSocket is the right choice when both sides need to send messages continuously
 
 ## Stop Button
 
-When the user clicks Stop, two things happen:
+When the user clicks Stop, two things happen simultaneously:
 
-1. Frontend closes the connection.
-2. A `DELETE /api/chat/:id` request is sent → backend stops generating words.
+1. **Client side:** `AbortController.abort()` is called — the fetch connection is dropped immediately and no more tokens are read.
+2. **Server side:** A `DELETE /api/chat/:id` request is sent to the backend.
+
+On the server, each active stream has a buffer object `{ tokens: [], done: false, cancelled: false }`. The DELETE handler sets `buffer.cancelled = true`. The token generation loop checks this flag before every word — when it sees `cancelled: true`, it breaks out of the loop and stops producing tokens. The pipe function also checks the flag and sends a `stopped` event to close the stream cleanly.
+
+This means Stop is not just a UI trick — the server genuinely stops working on that response.
 
 ---
 
@@ -55,3 +59,17 @@ When the frontend reconnects, it resumes from where it left off via `GET /api/re
 - Up to 3 retries (with 1s → 2s → 3s backoff).
 - If all retries fail, the message is marked as an error and the partial text is preserved.
 - The buffer is cleared after 30 seconds; resuming is not possible after that window.
+
+## Failure Cases
+
+**Handled:**
+- Connection drops mid-stream → reconnect with up to 3 retries, resume from the last received token
+- User clicks Stop → server stops generating, partial message stays visible marked as "Stopped"
+- Server returns a non-200 response → error state shown, partial message preserved
+- All retries exhausted → message marked as error, user can retry manually
+- Page refresh → messages restored from localStorage
+
+**Knowingly left out:**
+- Resume after the 30-second buffer window → the stream ID expires and the partial message stays as-is
+- Concurrent sessions (same user, two tabs) → no synchronization between tabs
+- Server restart mid-stream → buffer is in-memory, so it's lost on restart; the client will exhaust retries and show an error
